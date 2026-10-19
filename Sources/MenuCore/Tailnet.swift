@@ -227,6 +227,8 @@ public final class Tailnet: @unchecked Sendable {
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         let out = Pipe()
+        // The App Store CLI refuses to start without TERM, which launchd doesn't set.
+        p.environment = ProcessInfo.processInfo.environment.merging(["TERM": "dumb"]) { old, _ in old }
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = out
         p.standardError = out
@@ -238,6 +240,11 @@ public final class Tailnet: @unchecked Sendable {
         kill.cancel()
         let text = String(decoding: data, as: UTF8.self)
         return p.terminationReason == .uncaughtSignal ? (-1, "timed out after \(Int(timeout)) s: \(text)")
-                                                     : (p.terminationStatus, text)
+                                                     : checked(p.terminationStatus, text)
+    }
+
+    /// The App Store CLI reports "GUI failed to start" with exit code 0; that is a failure.
+    static func checked(_ code: Int32, _ out: String) -> (code: Int32, out: String) {
+        (code == 0 && out.contains("GUI failed to start") ? 1 : code, out)
     }
 }

@@ -249,3 +249,14 @@ private let off8791 = "serve --https=8791 off"
     t.wait()
     #expect(cli.calls == ["serve status --json"])
 }
+
+@Test func guiFailedToStartWithExitZeroIsAFailure() {
+    let msg = "The Tailscale GUI failed to start: The operation couldn't be completed."
+    #expect(Tailnet.checked(0, msg).code == 1)
+    #expect(Tailnet.checked(0, "{}").code == 0)
+    let t = Tailnet(run: { _, _ in Tailnet.checked(0, msg) })
+    t.set("x", port: 8791)
+    t.wait()
+    #expect(t.error("x")?.contains("GUI failed to start") == true)
+    #expect((try? t.dnsName()) == nil)
+}
