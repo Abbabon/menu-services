@@ -1,0 +1,14 @@
+contract = 1
+id = "test"
+name = "Test Module"
+icon = "hammer"
+run = ["./worker.sh"]
+stale_after_sec = 10
+
+[[actions]]
+title = "Crash"
+signal = "USR1"
+
+[[actions]]
+title = "Fail"
+exec = ["sh", "-c", "echo boom >&2; exit 3"]
