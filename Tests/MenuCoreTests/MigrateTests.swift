@@ -40,6 +40,27 @@ import Foundation
     #expect(!s.contains("Vercel") && !s.contains("WhatsApp"))
 }
 
+@Test func instructionsCloneFromRemoteAndUseTildePaths() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: home.appendingPathComponent("repo"), withIntermediateDirectories: true)
+    let f = home.appendingPathComponent("repo/demo.menu-module.toml")
+    let node = home.path + "/.nvm/bin/node"
+    try "contract = 1\nid = \"demo\"\nname = \"Demo\"\nrun = [\"\(node)\"]\n".write(to: f, atomically: true, encoding: .utf8)
+    let m = try Manifest.load(f, home: home.path)
+    func text(remote: String?) -> String {
+        let repo = Migrate.Repo(path: "repos/ms", remote: remote, branch: "main", sha: "abc123")
+        let pack = Migrate.Pack(created: "now", fromHost: "oldhost", home: home.path, menuServices: repo, modules: [], warnings: [])
+        return Migrate.instructions(pack, [m], zip: "x.zip")
+    }
+    let withRemote = text(remote: "https://example.com/ms.git")
+    #expect(withRemote.contains("git clone https://example.com/ms.git ~/repos/ms"))
+    #expect(!withRemote.contains(".bundle") && !withRemote.contains("oldhost"))
+    #expect(withRemote.contains("menu-services `abc123`"))
+    #expect(withRemote.contains("`~/.nvm/bin/node`") && !withRemote.contains(home.path))
+    #expect(text(remote: nil).contains("git clone menu-services.bundle ~/repos/ms"))
+}
+
 @Test func keychainRoundTripKeepsSecretOutOfArgv() {
     let svc = "menu-services-test-\(UUID().uuidString)", secret = "p\"w\\ x'y"
     defer { Migrate.sh(["security", "delete-generic-password", "-s", svc, "-a", "acct"]) }

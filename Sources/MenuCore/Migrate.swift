@@ -131,14 +131,16 @@ public enum Migrate {
         let mods = all.filter { sel.contains($0.id) }
         umask(0o077)
 
-        // Where the menu-services repo is (install.sh records it); it has no remote, so it travels as a bundle.
+        // Where the menu-services repo is (install.sh records it). With an origin the new Mac clones it; otherwise it travels as a bundle of HEAD.
         let recorded = (try? String(contentsOf: registry.paths.configDir.appendingPathComponent("repo"), encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let selfDir = URL(fileURLWithPath: recorded ?? home + "/repos/menu-services")
         var (selfRepo, _, selfProblems) = try repoInfo(selfDir, home: home)
-        selfProblems.removeAll { $0.hasPrefix("no git remote") || $0 == "unpushed commits" }  // it travels as a bundle
+        selfProblems.removeAll { $0.hasPrefix("no git remote") }
+        let useBundle = selfRepo.remote == nil
+        if useBundle { selfProblems.removeAll { $0 == "unpushed commits" } }
 
-        var problems: [String] = selfProblems.map { "menu-services: \($0) (the bundle carries committed work only)" }
+        var problems: [String] = selfProblems.map { "menu-services: \($0) (the new Mac gets committed\(useBundle ? "" : " and pushed") work only)" }
         var infos: [String: (Repo, URL)] = [:]
         for m in mods {
             let (repo, root, p) = try repoInfo(m.file.deletingLastPathComponent(), home: home)
@@ -192,9 +194,11 @@ public enum Migrate {
         }
         lockDown(stage)
 
-        log("bundling menu-services")
-        let b = sh(["git", "-C", selfDir.path, "bundle", "create", stage.appendingPathComponent("menu-services.bundle").path, "--all"])
-        guard b.status == 0 else { throw Fail(description: "git bundle: \(b.out)") }
+        if useBundle {
+            log("bundling menu-services (no remote)")
+            let b = sh(["git", "-C", selfDir.path, "bundle", "create", stage.appendingPathComponent("menu-services.bundle").path, "HEAD"])
+            guard b.status == 0 else { throw Fail(description: "git bundle: \(b.out)") }
+        }
 
         let df = ISO8601DateFormatter()
         let pack = Pack(created: df.string(from: Date()), fromHost: ProcessInfo.processInfo.hostName, home: home,
@@ -211,8 +215,13 @@ public enum Migrate {
         log("wrote \(out.path)")
     }
 
+    /// `path` with a leading `home` replaced by `~`, so the text does not depend on the old Mac's username.
+    static func tilde(_ path: String, home: String) -> String {
+        rel(path, home: home).map { "~/" + $0 } ?? path
+    }
+
     static func instructions(_ p: Pack, _ mods: [Manifest], zip: String) -> String {
-        var s = "# Moving Menu Services modules\n\nExported \(p.created) from `\(p.fromHost)`. Modules: \(p.modules.map { "`\($0.id)`" }.joined(separator: ", ")).\n\n"
+        var s = "# Moving Menu Services modules\n\nExported \(p.created) at menu-services `\(p.menuServices.sha)`. Modules: \(p.modules.map { "`\($0.id)`" }.joined(separator: ", ")).\n\n"
         s += "This zip contains secrets (tokens, keychain values, module state). Keep it private and delete it after import.\n\n"
         if !p.warnings.isEmpty {
             s += "## Warnings from export\n\n" + p.warnings.map { "- \($0)" }.joined(separator: "\n")
@@ -232,15 +241,20 @@ public enum Migrate {
                 if a0.hasPrefix("/") && !a0.hasPrefix(dir + "/") && !a0.hasPrefix("/usr/") && !a0.hasPrefix("/bin/") { tools.insert(a0) }
             }
         }
-        for t in tools.sorted() { s += "- `\(t)` must exist (node via nvm, same version path).\n" }
+        for t in tools.sorted() { s += "- `\(tilde(t, home: p.home))` must exist (node via nvm, same version path).\n" }
         s += "- If a module needs Full Disk Access (see its notes below): System Settings > Privacy & Security > Full Disk Access > add `~/Applications/MenuServices.app`.\n\n"
         let noted = mods.filter { !$0.migrateNotes.isEmpty }
         if !noted.isEmpty {
             s += "## Module notes\n\nDeclared by each module's manifest (`migrate_notes`).\n\n"
             for m in noted { s += "### \(m.name) (`\(m.id)`)\n\n" + m.migrateNotes.map { "- \($0)" }.joined(separator: "\n") + "\n\n" }
         }
-        s += "## 2. Bootstrap the host\n\n```sh\nunzip -q \(zip) -d ~/menu-export && cd ~/menu-export\n"
-        s += "git clone menu-services.bundle ~/\(p.menuServices.path)\ncd ~/\(p.menuServices.path) && ./install.sh\n```\n\n"
+        s += "## 2. Bootstrap the host\n\n```sh\n"
+        if let remote = p.menuServices.remote {
+            s += "git clone \(remote) ~/\(p.menuServices.path)\n"
+        } else {
+            s += "unzip -q \(zip) -d ~/menu-export && cd ~/menu-export\ngit clone menu-services.bundle ~/\(p.menuServices.path)\n"
+        }
+        s += "cd ~/\(p.menuServices.path) && ./install.sh\n```\n\n"
         s += "Open a new shell (or add `~/.local/bin` to `PATH`).\n\n## 3. Import\n\n```sh\nmenu-services import <path to \(zip)>\n```\n\n"
         s += "To import only some modules: `menu-services import <zip> voice review`, or `--except id,...`. "
         s += "Import is safe to re-run: existing differing files are moved aside as `<name>.pre-import-<timestamp>`; existing repos are left alone; "
