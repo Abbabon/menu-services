@@ -25,6 +25,25 @@ run = ["./worker.sh"]
 
 The full contract is in [SPEC.md](SPEC.md): [manifest fields](SPEC.md#manifest-fields), [process lifecycle](SPEC.md#process-lifecycle), [environment variables](SPEC.md#environment-variables), the [`status.json` schema](SPEC.md#statusjson), [actions](SPEC.md#actions), [networking and ports](SPEC.md#networking-and-ports) and [migration fields](SPEC.md#migration-fields). A manifest that fails validation is listed in the Manage window with its error and is never started.
 
+## Agent connectors
+
+Modules can let outside AI agents use them, as a custom connector in the agent's own app. The agent runs what a module already does instead of building its own version.
+
+- **Off by default.** A module offers nothing until its author lists specific tools, and an agent sees none until the owner grants them one by one.
+- **Only the owner.** An agent connects after the owner signs in and approves it.
+- **Fixed choices.** A tool does one thing with declared inputs. There is no general "run this" tool.
+- **Nothing irreversible.** Tools should not delete, publish, send or spend, and should keep the old version of what they change.
+- **Easy to stop.** Remove one agent's grants, or pause the module to cut off all of them.
+
+To add a connector to a module:
+
+1. Start from what you would ask the agent to do, and offer the fewest tools that cover it.
+2. Review everything a tool returns. It leaves your Mac and goes to the agent's provider.
+3. Make repeated requests harmless, since agents retry.
+4. Try it on a copy of your data, then grant it to one agent and check a real call.
+
+How to declare a tool is in [SPEC.md](SPEC.md#tools).
+
 ## Tailnet
 
 The host publishes a module's port on the Tailscale tailnet over HTTPS with `tailscale serve --bg --https=<port> http://127.0.0.1:<port>`. What a module must do is in [SPEC.md](SPEC.md#networking-and-ports); this section covers the host.
