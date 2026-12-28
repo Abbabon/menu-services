@@ -1,7 +1,7 @@
 """Agent gateway: lets outside AI agents reach this Mac as an MCP custom connector, signed in through GitHub.
 
-This is the connection test: one `ping` tool, no modules. Runs as a Menu Services module on 127.0.0.1:$MENU_PORT;
-Tailscale Funnel makes it public. Any GitHub account can finish the login, so `Auth` turns away everyone but the owner.
+Offers `ping`, plus the tools that installed modules declare (tools.py), each only to the agents granted it in the config.
+Runs as a Menu Services module on 127.0.0.1:$MENU_PORT; Tailscale Funnel makes it public. Any GitHub account can finish the login, so `Auth` turns away everyone but the owner.
 """
 import base64, hashlib, json, os, sys, threading, time, tomllib
 from pathlib import Path
@@ -9,15 +9,19 @@ from urllib.parse import urlsplit
 
 STATUS = Path(os.environ.get("MENU_STATUS_FILE") or Path.home() / ".local/state/menu-services/agent-gateway/status.json")
 CONFIG = Path(os.environ.get("AGENT_GATEWAY_CONFIG") or Path.home() / ".config/menu-services/agent-gateway.toml")
+MODULES = Path(os.environ.get("AGENT_GATEWAY_MODULES") or Path.home() / ".config/menu-services/modules")
 os.environ.setdefault("FASTMCP_HOME", str(STATUS.parent / "fastmcp"))  # sign-ins (encrypted); read when fastmcp is imported
 
 from fastmcp import FastMCP
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.dependencies import get_access_token
+from mcp.server.auth.provider import AuthorizeError
+import tools
 
 DAY = 86400
 # The only places a sign-in may be sent. Agent names can be faked, these can't: a new agent needs its own line here.
-CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://agent.meta.ai/api/hatch/oauth/callback"]
+# It also decides which [grants] line applies, since client IDs change whenever an agent signs in again.
+CALLBACKS = {"claude": "https://claude.ai/api/mcp/auth_callback", "muse": "https://agent.meta.ai/api/hatch/oauth/callback"}
 MAX_BODY, MAX_SIGN_IN_BODY = 64 * 1024, 8 * 1024
 # Anyone may call these before signing in, and each call is stored on disk. One sign-in makes 4 of them.
 SIGN_IN_PATHS, SIGN_INS = ("/register", "/authorize", "/consent"), 40   # requests per hour, everyone together
@@ -56,6 +60,25 @@ def load_config(path=CONFIG):
     return c
 
 
+def granted(agent):
+    """Tools for one agent. Read on every use, so an edit applies at once; a broken config grants nothing."""
+    try: g = tomllib.loads(CONFIG.read_text())["grants"][agent]
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError): return []
+    return g if isinstance(g, list) else []
+
+
+def agent_key(client):
+    """Whose callback address the agent registered. None if it registered several of them."""
+    uris = {str(u) for u in (client and client.redirect_uris) or []}
+    keys = [k for k, u in CALLBACKS.items() if u in uris]
+    return keys[0] if len(keys) == 1 else None
+
+
+def record(who, what):
+    now = time.strftime("%F %H:%M")
+    status.update(headline=f"Last call: {who} · {what} · {now}", lines=[f"{who} · {now}"] + [l for l in status["lines"] if not l.startswith(who + " · ")][:5])
+
+
 class Auth(GitHubProvider):
     """GitHub login limited to one user. Adds the agent's identity: stock tokens only say which GitHub user signed in."""
     def __init__(self, *, owner, **kw):
@@ -64,6 +87,9 @@ class Auth(GitHubProvider):
 
     async def authorize(self, client, params):
         log(f"sign-in started: {clean(client.client_name)} client={clean(client.client_id)} callback={clean(params.redirect_uri)}")
+        key = agent_key(client)     # FastMCP lets a registered agent use any allowed address, not only its own
+        if key is None or str(params.redirect_uri) != CALLBACKS[key]:
+            raise AuthorizeError("invalid_request", "use the callback address this agent registered")
         return await super().authorize(client, params)
 
     async def register_client(self, client_info):
@@ -88,7 +114,7 @@ class Auth(GitHubProvider):
         cid = self.jwt_issuer.verify_token(token)["client_id"]
         client = await self.get_client(cid)
         t = t.model_copy(deep=True)     # the original is cached per GitHub token and may be shared
-        t.claims.update(agent_id=cid, agent=clean(client and client.client_name))
+        t.claims.update(agent_id=cid, agent=clean(client and client.client_name), agent_key=agent_key(client))
         return t
 
 
@@ -126,18 +152,26 @@ def build(cfg, **auth_kw):
     # app on GitHub ends every session at once: the GitHub token is rechecked on each request.
     auth = Auth(owner=cfg["owner_github_id"], client_id=cfg["github_client_id"], client_secret=cfg["github_client_secret"],
                 base_url=cfg["public_url"], required_scopes=["read:user"], fastmcp_access_token_expiry_seconds=3600,
-                client_registration_ttl_seconds=90 * DAY, allowed_client_redirect_uris=CALLBACKS, consent_csp_policy=CSP, **auth_kw)
+                client_registration_ttl_seconds=90 * DAY, allowed_client_redirect_uris=list(CALLBACKS.values()), consent_csp_policy=CSP, **auth_kw)
     mcp = FastMCP("Menu Services", auth=auth)
 
     @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
     def ping() -> str:
         """Check that this agent can reach Menu Services. Returns the agent's name and the time. Changes nothing."""
         c = get_access_token().claims
-        now = time.strftime("%F %H:%M")
         log(f"ping from {c['agent']} client={clean(c['agent_id'])}")
-        status.update(headline=f"Last ping: {c['agent']} · {now}",
-                      lines=[f"{c['agent']} · {now}"] + [l for l in status["lines"] if not l.startswith(c["agent"] + " · ")][:5])
-        return f"pong: {c['agent']} reached Menu Services at {now}"
+        record(c["agent"], "ping")
+        return f"pong: {c['agent']} reached Menu Services at {time.strftime('%F %H:%M')}"
+
+    def done(agent, tool, outcome, seconds):    # no inputs or results: they can be personal
+        log(f"call {agent} {tool} {outcome} {seconds:.1f}s")
+        record(agent.capitalize(), tool if outcome == "ok" else f"{tool} {outcome}")
+
+    found, bad = tools.load(MODULES, granted, done)
+    for t in found: mcp.add_tool(t)
+    for line in bad: log(f"tool disabled: {line}")
+    log(f"tools: {', '.join(t.name for t in found) or 'none'}")
+    status["lines"] = [f"Tool disabled · {line}" for line in bad]
 
     host = urlsplit(cfg["public_url"]).netloc
     app = mcp.http_app(stateless_http=True, json_response=True, host_origin_protection=True, allowed_hosts=[host],
@@ -170,7 +204,7 @@ def main():
             status.update(state="working", headline=f"Setup: {e}")
             time.sleep(5)
     app, _ = build(cfg)
-    status.update(state="ok", headline="Waiting for the first ping")
+    status.update(state="ok", headline="Waiting for the first call")
     uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("MENU_PORT") or 8710), access_log=False, log_level="warning")
 
 

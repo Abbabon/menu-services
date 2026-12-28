@@ -20,6 +20,11 @@ github_client_secret = ""
 
 # The only GitHub account allowed in, as a number: https://api.github.com/users/<name>, field "id".
 owner_github_id = 0
+
+# Tools each agent may use, one by one. Applies at once.
+[grants]
+muse = []
+claude = []
 EOF
   echo "wrote $conf"
 fi

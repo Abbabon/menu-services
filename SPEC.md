@@ -241,6 +241,24 @@ Actions are buttons in the module's menu bar submenu and on the homepage. They a
 
 Homepage behaviour. `signal` and `exec` actions can be triggered from the phone; they run on the Mac and are one tap each. Authors SHOULD NOT expose destructive operations this way. `open` actions are shown on the phone only if the URL is reachable from there; see [Networking and ports](#networking-and-ports). The homepage refuses `signal` and `exec` actions while the module is paused.
 
+## Tools
+
+Optional `[[tools]]` tables offer parts of a module to outside AI agents through the [agent gateway](gateway/README.md). The host ignores them. A module without them offers nothing, and an agent sees a tool only after the user grants it.
+
+| Key | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | The agent sees `<module id>_<name>`: letters, digits, `_` and `-`, 64 characters at most. |
+| `description` | string | yes | Written for the agent: what it does, and what to ask or check first. |
+| `effect` | string | yes | `read` or `write`. Passed on as a hint so the agent's app can ask the user first. |
+| `http` | string | yes | One fixed method and path on the module's own declared `port`, such as `POST /api/workouts`. `GET`, `POST`, `PUT` or `PATCH`. |
+| `args` | table | no | JSON Schema per input. Sent as the JSON body, or as the query for `GET`. Any other input is refused before the module is called. |
+| `required` | array of strings | no | Inputs that must be present. |
+
+- The module MUST still validate its inputs. The header `x-menu-agent` names the agent (`muse`, `claude`).
+- Answer within 60 seconds and 64 KB; longer results are cut. An error is a status of 300 or more with a JSON body `{"error": "..."}`; the agent sees the text.
+- Do not offer anything that deletes, publishes, sends or spends. Keep the old version of anything a tool overwrites.
+- An invalid entry disables that tool only. The gateway names it in its status and log.
+
 ## Networking and ports
 
 A module that serves HTTP declares a `port` and reads `MENU_PORT`. A module that serves nothing needs no port.

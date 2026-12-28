@@ -1,7 +1,8 @@
 # Agent gateway
 
 Lets outside AI agents (Muse, Claude) reach this Mac as an MCP custom connector, signed in through GitHub.
-This is the connection test: it offers one tool, `ping`, and touches no module.
+It offers `ping`, plus the tools that installed modules declare in their manifests ([SPEC.md, "Tools"](../SPEC.md#tools)). An agent
+sees only the tools you granted it.
 
 The module listens on `127.0.0.1:8710`. Tailscale Funnel makes it public on port 443. Pausing the module in Menu Services
 cuts off every agent.
@@ -24,10 +25,25 @@ cuts off every agent.
 The module's headline shows the last ping and which agent sent it. Take it off the internet with
 `tailscale funnel --https=443 off`.
 
+## Give an agent a tool
+
+Add it to `[grants]` in `~/.config/menu-services/agent-gateway.toml`. Edits to this table apply at once:
+
+```toml
+[grants]
+muse = ["couch-to-coach_recent_workouts", "couch-to-coach_log_workout"]
+```
+
+- Agents are `muse` and `claude`, recognised by the address their sign-in is sent to, not by the name they give.
+- Tools are listed one by one. A tool added to a module later is not shared until you list it.
+- To cut one agent off, remove its line. The agent may need a new chat, or to be asked, before it notices new tools.
+- After changing a module's `[[tools]]`, restart the gateway. `worker.log` then lists every tool, and any that is disabled and why.
+- Each call is logged with agent, tool, outcome and duration, without inputs or results.
+
 ## Who gets in
 
 - Only the GitHub account in `owner_github_id`. Anyone can finish a GitHub login; other accounts get a 401 on every call.
-- Each agent has its own client ID, written to the module's log with its callback address.
+- Each sign-in gets its own client ID, written to the module's log with its callback address.
 - Agents renew their sign-in every hour by themselves. To end all sessions at once, revoke the app's user tokens on GitHub.
 - Sign-ins are only ever sent to the callback addresses in `CALLBACKS` in `gateway.py` (Claude's and Muse's). A new agent
   needs its address added there. Still approve only a sign-in you started: someone else's Muse uses the same address.
