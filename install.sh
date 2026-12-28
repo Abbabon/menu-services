@@ -19,8 +19,11 @@ cp "$(swift build -c release --show-bin-path)/MenuServices" "$app/Contents/MacOS
 icons=$(mktemp -d)/MenuServices.iconset
 swift app/make-icon.swift "$icons" && iconutil -c icns "$icons" -o "$app/Contents/Resources/MenuServices.icns"
 cp app/Info.plist "$app/Contents/Info.plist"
-# Apple Development identity keeps privacy grants across rebuilds; ad-hoc makes macOS ask again each time.
-identity=$(security find-identity -p codesigning -v | awk -F'"' '/Apple Development/ {print $2; exit}')
+# A stable Apple identity keeps privacy grants across rebuilds; ad-hoc makes macOS ask again each time.
+# By hash, since names can repeat; `-v` still lists revoked certificates, so drop those.
+ids=$(security find-identity -p codesigning -v | grep -v REVOKED || true)
+identity=$(echo "$ids" | awk '/Apple Development/ {print $2; exit}')
+[ -n "$identity" ] || identity=$(echo "$ids" | awk '/Apple Distribution/ {print $2; exit}')
 codesign --force --sign "${identity:--}" "$app"
 echo "built $app (signed: ${identity:-ad-hoc})"
 

@@ -35,4 +35,15 @@ for args in "install /no/such/path" "remove nope" "bogus" "install" "sources add
   [ -z "$out" ] || fail "'$args' wrote to stdout"
 done
 err=$(ms install /no/such/path 2>&1 >/dev/null || true); [ -n "$err" ] || fail "no stderr message"
+
+# accounts: exit codes modules rely on
+mkdir -p "$HOME/.local/bin"; F="$HOME/.local/bin/claude"
+rc() { set +e; ms "$@" >/dev/null 2>&1; local r=$?; set -e; echo $r; }
+printf '#!/bin/sh\necho "{\\"loggedIn\\": $SAY}"\n' >"$F"; chmod +x "$F"
+[ "$(SAY=true rc claude check)" = 0 ] || fail "signed in is not 0"
+[ "$(SAY=false rc claude check)" = 77 ] || fail "signed out is not 77"
+[ "$(SAY=junk rc claude check)" = 1 ] || fail "unknown is not 1"
+printf '#!/bin/sh\necho "$* key=${ANTHROPIC_API_KEY-unset}"\n' >"$F"
+[ "$(ANTHROPIC_API_KEY=x ms claude login)" = "auth login key=unset" ] || fail "login args or environment"
+[ "$(rc claude bogus)" = 1 ] || fail "bad account command is not 1"
 echo "cli.sh OK"

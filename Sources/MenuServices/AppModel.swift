@@ -18,6 +18,11 @@ enum ModuleCommand { case togglePause, restart, openLog }
 /// polls status files every 3 s, posts module notifications.
 @MainActor final class AppModel: ObservableObject {
     @Published var modules: [ModuleVM] = []
+    @Published private(set) var accounts: [Account: AccountState] = [:]
+    @Published private(set) var logins: [Account: AccountLogin] = [:]
+    private(set) var loginFailures: [Account: String] = [:]
+    private var checking = false, checkAgain = false
+    private var needed = Set<String>()  // accounts modules waited for at the last refresh
 
     let paths = Paths.current()
     var registry: Registry { Registry(paths: paths) }
@@ -66,6 +71,10 @@ enum ModuleCommand { case togglePause, restart, openLog }
 
         keep.append(Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.reconcile() }
+        })
+        checkAccounts()
+        keep.append(Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkAccounts() }
         })
         // modules/ changes on install/remove; configDir changes when sources.txt is (atomically) rewritten.
         for dir in [paths.modulesDir, paths.configDir] {
@@ -155,15 +164,77 @@ enum ModuleCommand { case togglePause, restart, openLog }
             return ModuleVM(manifest: s.manifest, status: st, health: s.health(), paused: s.isPaused,
                             tailnetURL: listening[id] == true && tailnet.port(id) != nil && err == nil ? s.tailnetURL : nil, tailnetError: err)
         }.sorted { $0.manifest.name.localizedStandardCompare($1.manifest.name) == .orderedAscending }
+        let now = Set(modules.filter { !$0.paused }.flatMap { $0.status?.needs ?? [] })
+        if !now.subtracting(needed).isEmpty { checkAccounts() }  // a module just hit it: do not wait for the timer
+        needed = now
     }
 
     /// Worst state across modules; paused and stopped modules don't count.
     var worst: Health { modules.map(\.health).filter { $0 != .paused && $0 != .stopped }.max() ?? .ok }
 
     private func stopAll() {
+        logins.values.forEach { $0.cancel() }
         homepage.stop()
         tailnet.removeAll()  // first: quick, and must not be lost if launchd kills us during the worker grace
         Supervisor.stopAll(Array(sups.values), wait: 10)
+    }
+
+    // MARK: accounts
+
+    /// Accounts to show: those whose CLI is installed.
+    var shownAccounts: [Account] { Account.allCases.filter { ![nil, .notInstalled].contains(accounts[$0]) } }
+
+    func waiting(for a: Account) -> Int { modules.filter { !$0.paused && $0.status?.needs.contains(a.rawValue) == true }.count }
+
+    /// Ask the CLIs in the background; a request during a running check runs one more afterwards.
+    func checkAccounts() {
+        if checking { checkAgain = true; return }
+        checking = true
+        Task.detached {
+            var found: [Account: AccountState] = [:]
+            for a in Account.allCases { found[a] = a.check() }
+            await self.checked(found)
+        }
+    }
+
+    private func checked(_ found: [Account: AccountState]) {
+        for (a, s) in found {
+            if case .signedIn? = accounts[a], s == .signedOut {
+                post("\(a.name) is signed out", "Sign in from the Menu Services menu or homepage. Waiting work continues by itself.", url: homepageURL)
+            }
+            if let e = s.expiring(), !ledger.fresh([Note(id: "expires-\(Int(e.timeIntervalSince1970))", title: "")], module: "_\(a.rawValue)").isEmpty {
+                post("\(a.name) sign-in expires soon", "Sign in again before \(e.formatted(date: .abbreviated, time: .shortened)).", url: homepageURL)
+            }
+        }
+        accounts = found
+        checking = false
+        if checkAgain { checkAgain = false; checkAccounts() }
+    }
+
+    var homepageURL: URL? { URL(string: "http://127.0.0.1:\(homepagePort)/") }
+
+    /// Start a sign-in. False when one is already running or the CLI cannot start.
+    @discardableResult func signIn(_ a: Account, remote: Bool) -> Bool {
+        guard logins[a] == nil else { return false }
+        loginFailures[a] = nil
+        do {
+            logins[a] = try AccountLogin(a, remote: remote, changed: { [weak self] in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.objectWillChange.send() } }
+            }, done: { [weak self] failure in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.signInEnded(a, failure) } }
+            })
+            return true
+        } catch {
+            loginFailures[a] = "cannot start `\(a.rawValue)`"
+            return false
+        }
+    }
+
+    private func signInEnded(_ a: Account, _ failure: String?) {
+        logins[a] = nil
+        loginFailures[a] = failure
+        post(failure == nil ? "Signed in to \(a.name)" : "\(a.name) sign-in failed", failure ?? "Waiting work continues by itself.", url: nil)
+        checkAccounts()
     }
 
     // MARK: tailnet

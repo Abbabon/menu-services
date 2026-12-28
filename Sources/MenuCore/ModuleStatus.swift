@@ -34,16 +34,18 @@ public struct ModuleStatus: Decodable, Sendable {
     public let lines: [String]
     public let links: [Link]
     public let notify: [Note]
+    /// Accounts the module is waiting for, e.g. `["claude"]`; names this host does not know are ignored.
+    public let needs: [String]
     /// Why entries of `links`/`notify` were dropped; empty when all were valid.
     public let dropped: [String]
 
     public init(heartbeat: Double, state: String, headline: String? = nil,
-                lines: [String] = [], links: [Link] = [], notify: [Note] = []) {
+                lines: [String] = [], links: [Link] = [], notify: [Note] = [], needs: [String] = []) {
         self.heartbeat = heartbeat; self.state = state; self.headline = headline
-        self.lines = lines; self.links = links; self.notify = notify; dropped = []
+        self.lines = lines; self.links = links; self.notify = notify; self.needs = needs; dropped = []
     }
 
-    enum CodingKeys: CodingKey { case heartbeat, state, headline, lines, links, notify }
+    enum CodingKeys: CodingKey { case heartbeat, state, headline, lines, links, notify, needs }
 
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -51,6 +53,7 @@ public struct ModuleStatus: Decodable, Sendable {
         state = try c.decode(String.self, forKey: .state)
         headline = try c.decodeIfPresent(String.self, forKey: .headline)
         lines = try c.decodeIfPresent([String].self, forKey: .lines) ?? []
+        needs = try c.decodeIfPresent([String].self, forKey: .needs) ?? []
         let l = try c.decodeIfPresent(Lenient<Link>.self, forKey: .links)
         let n = try c.decodeIfPresent(Lenient<Note>.self, forKey: .notify)
         links = l?.items ?? []; notify = n?.items ?? []

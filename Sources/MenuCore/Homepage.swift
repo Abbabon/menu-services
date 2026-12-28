@@ -25,11 +25,26 @@ public struct HomeModule: Encodable, Sendable {
     public let actions: [HomeAction]
 }
 
+public struct HomeAccount: Encodable, Sendable {
+    public struct Login: Encodable, Sendable { public let url, code: String?; public let wantsCode: Bool }
+    public let id, name, text: String
+    public let signedIn: Bool
+    public let waiting: Int      // modules waiting for this account
+    public let login: Login?     // set while a sign-in runs
+    public let failure: String?  // why the last sign-in failed
+    public init(_ a: Account, _ s: AccountState, waiting: Int, login: AccountLogin?, failure: String?) {
+        id = a.rawValue; name = a.name; text = s.text; self.waiting = waiting; self.failure = failure
+        if case .signedIn = s { signedIn = true } else { signedIn = false }
+        self.login = login.map { Login(url: $0.url, code: $0.code, wantsCode: a == .claude) }
+    }
+}
+
 public enum Homepage {
     public static let tailnetID = "_homepage"   // can't collide: ids match [a-z0-9-]+
 
     public enum Control: Equatable { case pause, resume, restart, action(Int) }
-    public enum Route: Equatable { case page, state, icon(String), control(String, Control) }
+    public enum AccountControl: String, Sendable { case login, cancel, code }
+    public enum Route: Equatable { case account(Account, AccountControl), page, state, icon(String), control(String, Control) }
 
     static func validID(_ s: some StringProtocol) -> Bool {
         !s.isEmpty && s.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
@@ -43,6 +58,8 @@ public enum Homepage {
             if p.count == 2, p[0] == "icon", validID(p[1]) { return .icon(p[1]) }
             return nil
         }
+        if method == "POST", p.count == 4, p[0] == "api", p[1] == "accounts",
+           let a = Account(rawValue: p[2]), let c = AccountControl(rawValue: p[3]) { return .account(a, c) }
         guard method == "POST", p.count >= 4, p[0] == "api", p[1] == "modules", validID(p[2]) else { return nil }
         let id = p[2]
         if p.count == 4 {

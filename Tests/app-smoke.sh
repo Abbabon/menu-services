@@ -21,6 +21,25 @@ within() { local n=$(($1 * 10)); shift; while [ $n -gt 0 ]; do eval "$@" && retu
 
 pgrep -f "$WORKER" >/dev/null && fail "a fixture worker is already running; stop it first"
 
+# fake account CLIs: signed out until a sign-in completes
+mkdir -p "$HOME/.local/bin"
+cat >"$HOME/.local/bin/claude" <<'EOF'
+#!/bin/sh
+case "$2" in
+status) if [ -f "$HOME/claude.in" ]; then echo '{"loggedIn": true, "loginExpiresAt": "2099-01-25T07:45:28.839Z"}'; else echo '{"loggedIn": false}'; exit 1; fi;;
+login) echo "visit: https://claude.ai/oauth/authorize?x=1"; printf 'Paste code here if prompted > '; read -r c
+  [ "$c" = "good#code" ] || { echo "Couldn't log in: bad code"; exit 1; }; touch "$HOME/claude.in";;
+esac
+EOF
+cat >"$HOME/.local/bin/codex" <<'EOF'
+#!/bin/sh
+case "$*" in
+"login status") if [ -f "$HOME/codex.in" ]; then echo "Logged in using ChatGPT"; else echo "Not logged in"; exit 1; fi;;
+"login --device-auth") echo "https://auth.openai.com/codex/device"; echo "AB1C-D2EFG"; while [ ! -f "$HOME/codex.ok" ]; do sleep 0.2; done; touch "$HOME/codex.in";;
+esac
+EOF
+chmod +x "$HOME/.local/bin/claude" "$HOME/.local/bin/codex"
+
 "$BIN" >"$HOME/app.log" 2>&1 &
 APP=$!
 sleep 1
@@ -61,6 +80,29 @@ R=$(curl -s -X POST "${JSON[@]}" -d '{"title":"Crash"}' $H/api/modules/test/acti
 case "$R" in *'"state":"ok"'*) ;; *) fail "Crash action response: $R";; esac
 [ "$(post "${JSON[@]}" $H/api/modules/test/actions/9)" = 404 ] || fail "action 9 not 404"
 [ "$(post "${JSON[@]}" $H/api/modules/nope/restart)" = 404 ] || fail "unknown module not 404"
+# accounts: sign in through the homepage
+state() { curl -s $H/api/state; }
+within 5 '[[ "$(state)" == *\"id\":\"claude\"*\"signedIn\":false* ]]' || fail "claude not shown as signed out: $(state)"
+[ "$(post -H 'Origin: http://evil.test' -H 'Content-Type: application/json' $H/api/accounts/claude/login)" = 403 ] || fail "foreign Origin could start a sign-in"
+[ "$(post "${JSON[@]}" -d '{"code":"x"}' $H/api/accounts/claude/code)" = 400 ] || fail "code without a sign-in not 400"
+[ "$(post "${JSON[@]}" $H/api/accounts/claude/login)" = 200 ] || fail "login not 200"
+[ "$(post "${JSON[@]}" $H/api/accounts/claude/login)" = 409 ] || fail "second login not 409"
+within 5 '[[ "$(state)" == *https://claude.ai/oauth/authorize?x=1* ]]' || fail "no sign-in link"
+[ "$(post "${JSON[@]}" -d '{"code":"two\nlines"}' $H/api/accounts/claude/code)" = 400 ] || fail "multi-line code accepted"
+post "${JSON[@]}" -d '{"code":"wrong"}' $H/api/accounts/claude/code >/dev/null
+within 5 '[[ "$(state)" == *"log in: bad code"* ]]' || fail "failed sign-in not reported: $(state)"
+post "${JSON[@]}" $H/api/accounts/claude/login >/dev/null
+within 5 '[[ "$(state)" == *oauth/authorize* ]]' || fail "no link on the second try"
+[ "$(post "${JSON[@]}" -d '{"code":" good#code "}' $H/api/accounts/claude/code)" = 200 ] || fail "code not 200"
+within 5 '[[ "$(state)" == *"signed in until"* ]]' || fail "claude not signed in: $(state)"
+post "${JSON[@]}" $H/api/accounts/codex/login >/dev/null
+within 5 '[[ "$(state)" == *AB1C-D2EFG* ]]' || fail "no codex code"
+post "${JSON[@]}" $H/api/accounts/codex/cancel >/dev/null
+within 5 '[[ "$(state)" != *AB1C-D2EFG* ]]' || fail "cancel did not end the sign-in"
+post "${JSON[@]}" $H/api/accounts/codex/login >/dev/null; touch "$HOME/codex.ok"
+within 5 '[[ "$(state)" != *\"signedIn\":false* ]]' || fail "codex not signed in: $(state)"
+grep -qE 'good#code|oauth|AB1C' "$HOME/app.log" && fail "sign-in secrets reached the log"
+
 curl -sD - -o /dev/null $H/icon/test | grep -qi '^content-type: image/png' || fail "icon not image/png"
 within 20 '[ -n "$(worker)" ]' || fail "worker did not recover after Crash action"
 WPID=$(worker)

@@ -10,6 +10,8 @@ enum CLI {
            menu-services sources list
            menu-services scan
            menu-services pause|resume <id>
+           menu-services claude|codex check      (exit 0 signed in, 77 signed out, 1 unknown)
+           menu-services claude|codex login [--device]
            menu-services export [out.zip] [ids...] [--except a,b] [--force] [--skip-keychain]
            menu-services import <zip> [ids...] [--except a,b] [--skip-setup] [--skip-keychain]
     """
@@ -17,6 +19,7 @@ enum CLI {
     struct Fail: Error { let msg: String }
 
     static func run(_ args: [String], paths: Paths = .current()) -> Int32 {
+        if let a = args.first.flatMap(Account.init(rawValue:)) { return account(a, Array(args.dropFirst())) }
         do {
             try dispatch(args, Registry(paths: paths))
             return 0
@@ -25,6 +28,26 @@ enum CLI {
             FileHandle.standardError.write(Data("error: \(msg)\n".utf8))
             return 1
         }
+    }
+
+    private static func account(_ a: Account, _ args: [String]) -> Int32 {
+        switch args {
+        case ["check"]:
+            let s = a.check()
+            var line = "\(a.name): \(s.text)"
+            if case .unknown(let why) = s { line += " (\(why))" }
+            print(line)
+            return s.exitCode
+        case ["login"], ["login", "--device"]:
+            guard let bin = a.executable() else { break }
+            // Replace this process, so the CLI owns the terminal.
+            for k in Set(ProcessInfo.processInfo.environment.keys).subtracting(Account.cleaned(ProcessInfo.processInfo.environment).keys) { unsetenv(k) }
+            var argv = ([bin] + a.loginArgs(remote: args.count == 2)).map { strdup($0) } + [nil]
+            execv(bin, &argv)
+        default: FileHandle.standardError.write(Data("error: bad command\n\(usage)\n".utf8)); return 1
+        }
+        FileHandle.standardError.write(Data("error: cannot run `\(a.rawValue)`\n".utf8))
+        return 1
     }
 
     private static func url(_ s: String) -> URL {

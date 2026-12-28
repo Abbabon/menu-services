@@ -63,7 +63,21 @@ private struct Ack: Encodable { let ok = true; let state: String? }
                 Homepage.module(m.manifest, status: m.status, health: m.health, paused: m.paused,
                                 openURL: m.tailnetURL, runs: model.runs[m.id] ?? [:])
             }
-            return .json(200, ["modules": Homepage.sorted(rows)])
+            struct State: Encodable { let modules: [HomeModule]; let accounts: [HomeAccount] }
+            return .json(200, State(modules: Homepage.sorted(rows), accounts: model.shownAccounts.map {
+                HomeAccount($0, model.accounts[$0]!, waiting: model.waiting(for: $0), login: model.logins[$0], failure: model.loginFailures[$0])
+            }))
+        case .account(let a, let c):
+            switch c {
+            case .login:
+                guard model.signIn(a, remote: true) else { return .json(409, ["error": model.loginFailures[a] ?? "a sign-in is already running"]) }
+            case .cancel: model.logins[a]?.cancel()
+            case .code:
+                struct Body: Decodable { let code: String }
+                guard let code = (try? JSONDecoder().decode(Body.self, from: r.body))?.code, model.logins[a]?.send(code) == true
+                else { return .json(400, ["error": "code not accepted; start the sign-in again"]) }
+            }
+            return .json(200, Ack(state: nil))
         case .icon(let id):
             guard let m = model.modules.first(where: { $0.id == id }) else { return .json(404, ["error": "no such module"]) }
             return HTTPResponse(status: 200, headers: ["Content-Type": "image/png"], body: icon(m.manifest.icon))

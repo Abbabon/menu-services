@@ -58,8 +58,9 @@ struct MenuContent: View {
             }
         }
         Divider()
+        ForEach(model.shownAccounts, id: \.self) { AccountMenu(model: model, a: $0) }
         Button("Open Homepage") {
-            if let u = URL(string: "http://127.0.0.1:\(model.homepagePort)/") { NSWorkspace.shared.open(u) }
+            if let u = model.homepageURL { NSWorkspace.shared.open(u) }
         }
         Button("Manage Modules…") {
             ManageWindow.show(model)
@@ -79,6 +80,26 @@ struct MenuContent: View {
         case .working: return " — working"
         case .error: return " — error"
         case .stuck: return " — stuck"
+        }
+    }
+}
+
+struct AccountMenu: View {
+    @ObservedObject var model: AppModel
+    let a: Account
+
+    var body: some View {
+        let login = model.logins[a], waiting = model.waiting(for: a)
+        Menu("\(a.name): \(login != nil ? "signing in…" : model.accounts[a]?.text ?? "")\(waiting > 0 ? " (\(waiting) waiting)" : "")") {
+            if let login {
+                if let u = login.url.flatMap(URL.init(string:)) { Button("Open Sign-in Page") { NSWorkspace.shared.open(u) } }
+                Button("Enter Code on Homepage…") { if let u = model.homepageURL { NSWorkspace.shared.open(u) } }
+                Button("Cancel Sign-in") { login.cancel() }
+            } else {
+                Button(model.accounts[a] == .signedOut ? "Sign In…" : "Sign In Again…") { model.signIn(a, remote: false) }
+                if let f = model.loginFailures[a] { Text("Last attempt: \(f)") }
+                Button("Check Now") { model.checkAccounts() }
+            }
         }
     }
 }

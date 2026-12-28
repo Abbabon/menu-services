@@ -41,6 +41,12 @@ a.open { flex: none; background: var(--btn); border-radius: 8px; padding: 6px 12
 button, .links a, .btns a { font: inherit; font-size: 14px; color: var(--fg); background: var(--btn); border: 0; border-radius: 8px; padding: 8px 14px; min-height: 40px; text-decoration: none; display: inline-flex; align-items: center; }
 .links a { color: var(--accent); }
 button:disabled { opacity: .4; }
+.acct { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; padding: 12px; }
+.acct .top { display: flex; align-items: center; gap: 10px; }
+.acct p { margin: 10px 0 0; font-size: 14px; }
+.acct .otc { font: 600 22px ui-monospace, monospace; letter-spacing: 1px; user-select: all; -webkit-user-select: all; }
+.acct form { display: flex; gap: 8px; margin-top: 10px; }
+.acct input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .fb { font-size: 13px; color: var(--dim); }
 .fb.ok { color: var(--ok); } .fb.bad { color: var(--bad); }
 </style>
@@ -49,6 +55,7 @@ button:disabled { opacity: .4; }
 <main>
 <h1>Menu Services</h1>
 <div id="offline">offline - retrying</div>
+<div id="accounts"></div>
 <div id="list"></div>
 </main>
 <script>
@@ -188,6 +195,49 @@ function render(force) {
   listEl.replaceChildren(frag);
 }
 
+// Accounts have their own container, redrawn only when they change, so polling never clears a half-typed code.
+var acctEl = document.getElementById("accounts"), acctLast = "", acctErr = {};
+function acctPost(a, what, data) {
+  delete acctErr[a.id];
+  api("POST", "/api/accounts/" + a.id + "/" + what, data).then(poll, function (e) { acctErr[a.id] = e.message; acctLast = ""; poll(); });
+}
+function acctRow(a) {
+  var r = el("div", "acct"), top = el("div", "top"), txt = el("div", "txt"), dot = el("span", "dot");
+  dot.style.setProperty("--c", "var(" + (a.signedIn ? "--ok" : a.waiting ? "--bad" : "--idle") + ")");
+  txt.appendChild(el("div", "name", a.name));
+  txt.appendChild(el("div", "head", (a.login ? "signing in…" : a.text) + (a.waiting ? " · " + a.waiting + " waiting" : "")));
+  top.appendChild(dot); top.appendChild(txt);
+  top.appendChild(a.login ? button("Cancel", false, function () { acctPost(a, "cancel"); }, "")
+    : button(a.signedIn ? "Sign in again" : "Sign in", false, function () { acctPost(a, "login"); }, ""));
+  r.appendChild(top);
+  if (a.login) {
+    if (!a.login.url) r.appendChild(el("p", "fb", "Getting the sign-in link…"));
+    else {
+      var p = el("p"); p.appendChild(anchor("1. Open the sign-in page", a.login.url)); r.appendChild(p);
+      if (a.login.code) { r.appendChild(el("p", null, "2. Enter this code there:")); r.appendChild(el("p", "otc", a.login.code)); }
+      if (a.login.wantsCode) {
+        r.appendChild(el("p", null, "2. Paste the code the page gives you:"));
+        var f = el("form"), i = el("input"), b = el("button", null, "Finish");
+        i.setAttribute("aria-label", a.name + " sign-in code"); i.setAttribute("autocomplete", "off");
+        i.setAttribute("autocapitalize", "off"); i.setAttribute("spellcheck", "false");
+        f.addEventListener("submit", function (ev) { ev.preventDefault(); if (i.value.trim()) acctPost(a, "code", { code: i.value }); });
+        f.appendChild(i); f.appendChild(b); r.appendChild(f);
+      }
+    }
+  }
+  var err = acctErr[a.id] || (!a.login && a.failure);
+  if (err) r.appendChild(el("p", "fb bad", err));
+  return r;
+}
+function renderAccounts(as) {
+  var sig = JSON.stringify(as);
+  if (sig === acctLast) return;
+  acctLast = sig;
+  var frag = document.createDocumentFragment();
+  as.forEach(function (a) { frag.appendChild(acctRow(a)); });
+  acctEl.replaceChildren(frag);
+}
+
 var timer = null, inflight = false;
 function poll() {
   if (inflight) return;
@@ -197,6 +247,7 @@ function poll() {
     offlineEl.style.display = "none";
     resolvePending();
     render(false);
+    renderAccounts(j.accounts || []);
   }, function () { offlineEl.style.display = "block"; }).then(function () { inflight = false; });
 }
 function start() { if (!timer) { poll(); timer = setInterval(poll, 2000); } }

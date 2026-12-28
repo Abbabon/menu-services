@@ -15,6 +15,7 @@ Contents:
 - [Environment variables](#environment-variables)
 - [status.json](#statusjson)
 - [Health states](#health-states)
+- [Using Claude or Codex](#using-claude-or-codex)
 - [Actions](#actions)
 - [Networking and ports](#networking-and-ports)
 - [Migration fields](#migration-fields)
@@ -166,6 +167,7 @@ The worker MUST refresh `heartbeat` at least every `stale_after_sec / 2` seconds
 | `lines` | array of strings | no | Extra detail lines, shown in the module's submenu and in the expanded homepage row. |
 | `links` | array of objects | no | Each `{"title": string, "url": string}`; both keys are required (an entry missing one is dropped). Shown in the submenu and the homepage. |
 | `notify` | array of objects | no | Notifications. Each `{"id": string, "title": string, "body"?: string, "url"?: string}`. |
+| `needs` | array of strings | no | Accounts the module is waiting for: `claude`, `codex`. See [Using Claude or Codex](#using-claude-or-codex). |
 
 Unknown fields are ignored. A wrongly typed top-level field makes the whole file unreadable: the host treats it as absent and writes `menu-services: status.json unreadable: <error>` to `worker.log` once per distinct error. An invalid entry inside `links` or `notify` (for example a link without `title` or `url`) is dropped on its own; the rest of the status is used, and the host writes `menu-services: status.json: dropped invalid entries: ...` to `worker.log` once per distinct message.
 
@@ -207,6 +209,25 @@ The host derives one health state per module from process, pause flag and `statu
 The menu bar icon shows the worst state across modules in the order error, stuck, working, ok; the homepage sorts stuck and error modules first. Paused and stopped modules are excluded from the overall state.
 
 A worker that is slow to produce its first status SHOULD write one early, with `state` `working`, so it is not reported as stuck.
+
+## Using Claude or Codex
+
+A module that runs `claude` or `codex` uses the login saved by that CLI. The host checks the login, warns before it expires, and signs in from the menu or the homepage. A module MUST NOT start a sign-in itself or keep its own token.
+
+When a call fails, ask the host whether the account is the reason. Do not match error text, which changes between CLI versions:
+
+```sh
+~/.local/bin/menu-services claude check   # or: codex check
+```
+
+| Exit code | Meaning | What the module does |
+| --- | --- | --- |
+| 77 | Signed out | Keep the item and spend no attempt. Write `"needs": ["claude"]` and `"state": "error"`. Try again on the normal schedule, at most 10 minutes later, or on the next user action. Remove `needs` once a call succeeds. |
+| 0, 1, or the command is missing | Not a sign-in problem, or unknown | Handle the failure as usual. |
+
+An interactive module shows "Claude is signed out. Sign in from Menu Services." instead of queueing.
+
+A new sign-in applies to the next call. No restart is needed. The host removes `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` from the environment a module inherits, so a stray variable cannot change the account or the billing. Values in the manifest's `env` still apply.
 
 ## Actions
 

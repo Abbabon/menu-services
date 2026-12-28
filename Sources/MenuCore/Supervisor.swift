@@ -224,7 +224,7 @@ public final class Supervisor: @unchecked Sendable {
             p.arguments = argv
         }
         p.currentDirectoryURL = manifest.cwd
-        var env = ProcessInfo.processInfo.environment.merging(manifest.env) { $1 }
+        var env = Account.cleaned(ProcessInfo.processInfo.environment).merging(manifest.env) { $1 }
         env["MENU_MODULE_ID"] = manifest.id
         env["MENU_STATUS_FILE"] = statusFile.path
         env["MENU_PORT"] = manifest.port.map(String.init)  // nil removes one inherited from the host
