@@ -2,3 +2,5 @@
 .superpowers/
 .DS_Store
 *.zip
+.venv/
+__pycache__/

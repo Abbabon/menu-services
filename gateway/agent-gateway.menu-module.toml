@@ -1,0 +1,20 @@
+# Contract: https://github.com/Abbabon/menu-services/blob/main/SPEC.md
+contract = 1
+id = "agent-gateway"
+name = "Agent Gateway"
+icon = "point.3.connected.trianglepath.dotted"
+run = [".venv/bin/python", "gateway.py"]
+port = 8710
+tailnet = false        # Tailscale Funnel publishes it instead; see README.md
+homepage_open = false
+stale_after_sec = 120
+
+migrate = ["~/.config/menu-services/agent-gateway.toml"]
+setup = ["./install.sh"]
+migrate_notes = [
+  "The public address contains the Mac's name: update public_url in agent-gateway.toml and the callback URL of the GitHub OAuth app, then turn Funnel on again (gateway/README.md).",
+]
+
+[[actions]]
+title = "Open Config"
+open = "~/.config/menu-services/agent-gateway.toml"
