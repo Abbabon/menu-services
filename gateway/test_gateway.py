@@ -30,6 +30,15 @@ for bad in ("", good.replace('"x"', '""'), good.replace("https:", "http:"), good
     raise AssertionError(f"accepted: {bad!r}")
 assert g.clean("a\nb\x1b" + "c" * 99) == "ab" + "c" * 58
 
+# alerts ------------------------------------------------------------------
+notes = lambda: [f"{n['title']} · {n['body']}" for n in g.status.get("notify", [])]
+def noted(text): return sum(text in n for n in notes())
+for _ in range(3): g.alert("flood", "x", key="k")
+assert noted("flood") in (1, 2), "one an hour (2 if the hour turned during the test)"
+for i in range(60): g.alert("each", str(i))
+assert len(notes()) == 50 and notes()[-1] == "each · 59" and len({n["id"] for n in g.status["notify"]}) == 50
+g.status["notify"] = []
+
 # servers -----------------------------------------------------------------
 async def gh_token(r):   # as GitHub answers with "Expire user access tokens" on
     f = await r.form(); who = f["code"] if f["grant_type"] == "authorization_code" else f["refresh_token"][4:]
@@ -131,6 +140,7 @@ c2, t2, _ = login(OWNER, "Claude", g.CALLBACKS["claude"])
 assert c1 != c2 and t1["expires_in"] <= 3600
 assert [t["name"] for t in rpc(t1["access_token"], "tools/list").json()["result"]["tools"]] == ["ping"]
 assert "Musefake line reached" in ping(t1["access_token"]).text
+assert noted("Muse is signing in") and not noted("fake line"), "the verified agent, not the name it gave"
 assert "Claude reached" in ping(t2["access_token"], origin="https://some-agent.example").text
 assert "Claude" in g.status["headline"] and len(g.status["lines"]) == 3 and "gym_evil" in g.status["lines"][-1]
 assert "Musefake line reached" in ping(renew()["access_token"]).text, "renewed without signing in again"
@@ -154,11 +164,14 @@ assert call(claude, "x\nfake line" + "y" * 99)["isError"] and any(l.startswith("
 g.log = real_log
 assert json.loads(call(muse, "gym_add", title="a")["content"][0]["text"]) == {"ok": True}
 assert seen.pop() == ("POST", "/add", {}, b'{"title":"a"}', "muse")
+assert noted("Claude tried a tool it isn't allowed to use · gym_add") and not any("private" in n for n in notes())
+assert [n for n in notes() if "Gym" in n] == ["Muse changed something in Gym · add"], notes()
 for bad in ({}, {"title": 1}, {"title": "a", "redoAll": True}): assert call(muse, "gym_add", **bad)["isError"], bad
 assert call(muse, "gym_list", limit=99)["isError"] and not seen, "refused before the module hears of it"
 assert "title is silly" in call(muse, "gym_add", title="bad")["content"][0]["text"]
 r = call(muse, "gym_list", limit=3); assert len(r["content"][0]["text"]) < 66_000 and r["content"][0]["text"].endswith("[cut at 64 KB]")
 assert seen.pop()[2] == {"limit": "3"}
+assert noted("in Gym") == 1, "no alert for reads or for changes that were turned down"
 assert "not running" in call(muse, "off_x")["content"][0]["text"]
 hints = {t["name"]: t["annotations"]["readOnlyHint"] for t in rpc(muse, "tools/list").json()["result"]["tools"]}
 assert hints["gym_list"] and not hints["gym_add"]
@@ -172,9 +185,15 @@ assert "/consent" in try_authorize([MUSE], MUSE)
 assert "/consent" not in try_authorize([MUSE], g.CALLBACKS["claude"])
 assert "/consent" not in try_authorize([MUSE, g.CALLBACKS["claude"]], MUSE)
 
+g.calls.clear()
+for _ in range(g.MANY_CALLS - 1): ping(claude)
+assert not noted("calls in an hour"); ping(claude); assert noted("calls in an hour")
+
 # everyone else -------------------------------------------------------------
+assert not noted("another GitHub account")
 _, t3, _ = login(999, "Stranger")
 assert rpc(t3["access_token"], "tools/list").status_code == 401 and ping(t3["access_token"]).status_code == 401
+assert noted("another GitHub account")
 assert ping(t1["access_token"][:-4] + "AAAA").status_code == 401
 
 # strangers, before any sign-in -----------------------------------------------
@@ -194,10 +213,11 @@ assert refused(lambda: register(MUSE, "x" * 2_000_000))
 assert refused(lambda: client().post("/register", content=iter([b"x" * 5000] * 3))), "no content-length"
 assert stored() == before
 g.recent.clear()
+assert not noted("sign-in limit")
 codes = [register(MUSE).status_code for _ in range(g.SIGN_INS + 5)]
 assert codes == [201] * g.SIGN_INS + [429] * 5, codes
-assert client().get("/authorize").status_code == 429
+assert client().get("/authorize").status_code == 429 and noted("sign-in limit")
 assert "Claude reached" in ping(t2["access_token"]).text, "a flood must not stop connected agents"
 
-g.write_status(); assert '"heartbeat"' in (tmp / "status.json").read_text()
+g.write_status(); assert json.loads((tmp / "status.json").read_text())["notify"] == g.status["notify"]
 print("ok")

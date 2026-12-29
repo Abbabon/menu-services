@@ -19,6 +19,8 @@ After changing which tools a module offers, restart the gateway. Its log then li
 
 - Approve only a sign-in you started yourself.
 - Pause the module to cut off every agent.
+- Read the notifications. You get one on the Mac when an agent changes something, starts to sign in, tries a tool it isn't
+  granted or calls unusually often, and when a stranger signs in or floods the sign-in page. Reads are not announced.
 - Results leave your Mac and go to the agent's provider.
 
 ## Check

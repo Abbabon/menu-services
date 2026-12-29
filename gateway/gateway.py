@@ -3,7 +3,7 @@
 Offers `ping`, plus the tools that installed modules declare (tools.py), each only to the agents granted it in the config.
 Runs as a Menu Services module on 127.0.0.1:$MENU_PORT; Tailscale Funnel makes it public. Any GitHub account can finish the login, so `Auth` turns away everyone but the owner.
 """
-import base64, hashlib, json, os, sys, threading, time, tomllib
+import base64, collections, hashlib, json, os, sys, threading, time, tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -28,6 +28,8 @@ MAX_BODY, MAX_SIGN_IN_BODY = 64 * 1024, 8 * 1024
 # Anyone may call these before signing in, and each call is stored on disk. One sign-in makes 4 of them.
 SIGN_IN_PATHS, SIGN_INS = ("/register", "/authorize", "/consent"), 40   # requests per hour, everyone together
 recent = []   # ponytail: shared by all callers, so a flood blocks new sign-ins (not connected agents); limit per IP if that happens
+MANY_CALLS = 30   # in an hour, all agents together: worth a look
+calls = collections.deque(maxlen=MANY_CALLS)
 # A second press on Allow Access would cancel the hand-off back to the agent.
 ONE_PRESS = """document.getElementById('consentForm').addEventListener('submit',function(e){if(this.sent)e.preventDefault();this.sent=1;this.style.opacity=.4});addEventListener('pageshow',function(e){if(e.persisted)location.reload()})"""
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; "
@@ -81,6 +83,13 @@ def record(who, what):
     status.update(headline=f"Last call: {who} · {what} · {now}", lines=[f"{who} · {now}"] + [l for l in status["lines"] if not l.startswith(who + " · ")][:5])
 
 
+def alert(title, body, key=None):
+    """A notification on the Mac. With a key, at most one per clock hour, so a flood cannot bury the rest."""
+    id, notes = f"{key} {time.strftime('%F %H')}" if key else str(time.time_ns()), status.get("notify", [])
+    if any(n["id"] == id for n in notes): return
+    status["notify"] = (notes + [{"id": id, "title": title, "body": body, "url": str(STATUS.with_name("worker.log"))}])[-50:]
+
+
 class Auth(GitHubProvider):
     """GitHub login limited to one user. Adds the agent's identity: stock tokens only say which GitHub user signed in."""
     def __init__(self, *, owner, **kw):
@@ -92,6 +101,7 @@ class Auth(GitHubProvider):
         key = agent_key(client)     # FastMCP lets a registered agent use any allowed address, not only its own
         if key is None or str(params.redirect_uri) != CALLBACKS[key]:
             raise AuthorizeError("invalid_request", "use the callback address this agent registered")
+        alert(f"{key.capitalize()} is signing in", "If you didn't start this, don't approve it.", key=f"sign-in {key}")
         return await super().authorize(client, params)
 
     async def register_client(self, client_info):
@@ -112,6 +122,7 @@ class Auth(GitHubProvider):
         if t is None: return None
         if t.claims.get("sub") != self.owner:
             log("refused: signed in with another GitHub account")
+            alert("Someone signed in with another GitHub account", "They were refused.", key="stranger")
             return None
         cid = self.jwt_issuer.verify_token(token)["client_id"]
         client = await self.get_client(cid)
@@ -120,14 +131,20 @@ class Auth(GitHubProvider):
         return t
 
 
-class Refusals(Middleware):
-    """Logs calls to tools the agent was not granted. FastMCP turns those away as unknown before any tool runs."""
+class Calls(Middleware):
+    """Watches every tool call: alerts when there are many, and logs those the agent was not granted. FastMCP turns the
+    latter away as unknown before any tool runs."""
     async def on_call_tool(self, context, call_next):
+        agent = get_access_token().claims["agent_key"] or "unknown"
+        calls.append(time.time())
+        if len(calls) == MANY_CALLS and calls[0] > time.time() - 3600:
+            alert(f"{MANY_CALLS} calls in an hour", f"The latest is from {agent.capitalize()}. Pause the gateway to stop them.", key="many")
         try: return await call_next(context)
         except NotFoundError:
-            agent, tool = get_access_token().claims["agent_key"] or "unknown", clean(context.message.name)
+            tool = clean(context.message.name)
             log(f"call {agent} {tool} not allowed")
             record(agent.capitalize(), f"{tool} not allowed")
+            alert(f"{agent.capitalize()} tried a tool it isn't allowed to use", tool, key=f"not-allowed {agent}")
             raise
 
 
@@ -147,7 +164,9 @@ class Gate:
         if path in SIGN_IN_PATHS:
             now = time.time()
             recent[:] = [t for t in recent if t > now - 3600]
-            if len(recent) >= SIGN_INS: return await refuse(429)
+            if len(recent) >= SIGN_INS:
+                alert("The sign-in limit was reached", "New sign-ins are blocked for up to an hour. Connected agents still work.", key="flood")
+                return await refuse(429)
             recent.append(now)
         body, more, limit = b"", True, MAX_BODY if path == "/mcp" else MAX_SIGN_IN_BODY
         while more:
@@ -166,7 +185,7 @@ def build(cfg, **auth_kw):
     auth = Auth(owner=cfg["owner_github_id"], client_id=cfg["github_client_id"], client_secret=cfg["github_client_secret"],
                 base_url=cfg["public_url"], required_scopes=["read:user"], fastmcp_access_token_expiry_seconds=3600,
                 client_registration_ttl_seconds=90 * DAY, allowed_client_redirect_uris=list(CALLBACKS.values()), consent_csp_policy=CSP, **auth_kw)
-    mcp = FastMCP("Menu Services", auth=auth, middleware=[Refusals()])
+    mcp = FastMCP("Menu Services", auth=auth, middleware=[Calls()])
 
     @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
     def ping() -> str:
@@ -177,8 +196,12 @@ def build(cfg, **auth_kw):
         return f"pong: {c['agent']} reached Menu Services at {time.strftime('%F %H:%M')}"
 
     def done(agent, tool, outcome, seconds):    # no inputs or results: they can be personal
-        log(f"call {agent} {tool} {outcome} {seconds:.1f}s")
-        record(agent.capitalize(), tool if outcome == "ok" else f"{tool} {outcome}")
+        log(f"call {agent} {tool.name} {outcome} {seconds:.1f}s")
+        record(agent.capitalize(), tool.name if outcome == "ok" else f"{tool.name} {outcome}")
+        if tool.annotations.read_only_hint or outcome.startswith(("refused", "failed 4")): return   # nothing changed
+        what = tool.name.split("_", 1)[1].replace("_", " ")
+        if outcome == "ok": alert(f"{agent.capitalize()} changed something in {tool.module}", what)
+        else: alert(f"{agent.capitalize()} may have changed something in {tool.module}", f"{what} · {outcome}")
 
     found, bad = tools.load(MODULES, granted, done)
     for t in found: mcp.add_tool(t)

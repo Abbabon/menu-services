@@ -42,7 +42,7 @@ class ModuleTool(Tool):
                 raise ToolError(text[:2000])
             outcome = "ok"
             return ToolResult(content=[TextContent(type="text", text=text)])
-        finally: self.done(agent, self.name, outcome, time.monotonic() - t0)
+        finally: self.done(agent, self, outcome, time.monotonic() - t0)
 
 
 def make(m, t, granted, done):
