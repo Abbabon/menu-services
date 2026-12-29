@@ -13,8 +13,10 @@ MODULES = Path(os.environ.get("AGENT_GATEWAY_MODULES") or Path.home() / ".config
 os.environ.setdefault("FASTMCP_HOME", str(STATUS.parent / "fastmcp"))  # sign-ins (encrypted); read when fastmcp is imported
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import NotFoundError
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.middleware import Middleware
 from mcp.server.auth.provider import AuthorizeError
 import tools
 
@@ -118,6 +120,17 @@ class Auth(GitHubProvider):
         return t
 
 
+class Refusals(Middleware):
+    """Logs calls to tools the agent was not granted. FastMCP turns those away as unknown before any tool runs."""
+    async def on_call_tool(self, context, call_next):
+        try: return await call_next(context)
+        except NotFoundError:
+            agent, tool = get_access_token().claims["agent_key"] or "unknown", clean(context.message.name)
+            log(f"call {agent} {tool} not allowed")
+            record(agent.capitalize(), f"{tool} not allowed")
+            raise
+
+
 class Gate:
     """Outermost layer: refuses oversized requests and sign-in floods before anything is stored, and logs each request.
     Method, path and status only: query strings carry login codes."""
@@ -153,7 +166,7 @@ def build(cfg, **auth_kw):
     auth = Auth(owner=cfg["owner_github_id"], client_id=cfg["github_client_id"], client_secret=cfg["github_client_secret"],
                 base_url=cfg["public_url"], required_scopes=["read:user"], fastmcp_access_token_expiry_seconds=3600,
                 client_registration_ttl_seconds=90 * DAY, allowed_client_redirect_uris=list(CALLBACKS.values()), consent_csp_policy=CSP, **auth_kw)
-    mcp = FastMCP("Menu Services", auth=auth)
+    mcp = FastMCP("Menu Services", auth=auth, middleware=[Refusals()])
 
     @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
     def ping() -> str:

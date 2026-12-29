@@ -145,7 +145,13 @@ muse, claude = t1["access_token"], t2["access_token"]
 assert names(muse) == ["ping"] and call(muse, "gym_add", title="a")["isError"] and not seen, "nothing until granted"
 grant('[grants]\nmuse = ["gym_add", "gym_list", "gym_evil", "off_x"]\n')
 assert names(muse) == ["gym_add", "gym_list", "off_x", "ping"], "no restart needed, and the bad entry is left out"
-assert names(claude) == ["ping"] and call(claude, "gym_add", title="a")["isError"] and not seen, "granted to Muse only"
+logged, real_log = [], g.log
+g.log = lambda msg: (logged.append(str(msg)), real_log(msg))
+assert names(claude) == ["ping"] and call(claude, "gym_add", title="private")["isError"] and not seen, "granted to Muse only"
+assert "call claude gym_add not allowed" in logged and not any("private" in l for l in logged), "refusals are logged, without inputs"
+assert g.status["headline"].startswith("Last call: Claude · gym_add not allowed"), g.status["headline"]
+assert call(claude, "x\nfake line" + "y" * 99)["isError"] and any(l.startswith("call claude xfake line") and len(l) < 100 for l in logged)
+g.log = real_log
 assert json.loads(call(muse, "gym_add", title="a")["content"][0]["text"]) == {"ok": True}
 assert seen.pop() == ("POST", "/add", {}, b'{"title":"a"}', "muse")
 for bad in ({}, {"title": 1}, {"title": "a", "redoAll": True}): assert call(muse, "gym_add", **bad)["isError"], bad
